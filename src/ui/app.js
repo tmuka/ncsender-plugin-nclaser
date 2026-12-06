@@ -303,18 +303,24 @@ export function mountApp(root, host) {
       ? `Focus the laser on the scrap at Z0 first: the cells burn at Z ${zLabel(cutOff())} ${u} (the cut focus), the labels at Z0.`
       : 'Focus the laser on the scrap first.';
   }
-  // Why the program must not run now (the spindle selected, no laser), or ''.
+  // Why there's no laser program at all (no spindle that can run a laser), or ''.
   function laserBlock() {
     const m = S.machine;
     if (!m || !m.spindles.length) return '';
     const sp = spindle();
     if (!sp) return 'This controller has no spindle that can run a laser (a PWM spindle without "Disable laser mode capability").';
     if (!sp.laserCapable) return `Spindle ${sp.num}${sp.type && sp.type !== 'unknown' ? ` (${sp.type})` : ''} can’t run a laser.`;
-    if (m.spindles.length < 2) return '';
-    const sel = N.laser.laserSelected(m, S.ncs, S.m.raw);
-    if (sel === false) return `The spindle is selected, not the laser: M4 would start the spindle. Turn on Laser Mode in ncSender${spindle().num ? ` (it selects spindle ${spindle().num})` : ''}, then load the program.`;
     return '';
   }
+  // The spindle selected now, not the laser: programs still load (Laser Mode
+  // can be turned on before running), but nothing fires the beam from here.
+  function spindleNow() {
+    const m = S.machine;
+    if (laserBlock() || !m || m.spindles.length < 2 || N.laser.laserSelected(m, S.ncs, S.m.raw) !== false) return '';
+    return `The spindle is selected now, not the laser: turn on Laser Mode in ncSender${spindle()?.num ? ` (it selects spindle ${spindle().num})` : ''} before you run it. With the spindle selected, M4 would start the spindle.`;
+  }
+  // What stops framing or burning a mark now: no laser, or the spindle selected
+  const fireBlock = () => laserBlock() || spindleNow();
   const laserUnknown = () => S.machine?.spindles.length > 1 && N.laser.laserSelected(S.machine, S.ncs, S.m.raw) === null;
 
   let saveTimer = 0;
@@ -403,7 +409,7 @@ export function mountApp(root, host) {
       : 'Burn a test on scrap, then keep what works: power and speed as material presets, and the focus height. This grid runs power across and speed up.';
     const lm = S.m.laserMode, r = range(), who = profile()?.name || (spindle()?.num ? `Spindle ${spindle().num}` : 'Laser');
     const pill = !S.m.connected ? '<span class="ncl-dot"></span>Not connected'
-      : laserBlock() ? `<span class="ncl-dot bad"></span>${spindle()?.laserCapable ? 'Laser off: spindle selected' : 'No laser spindle'}`
+      : fireBlock() ? `<span class="ncl-dot bad"></span>${spindleNow() ? 'Laser off: spindle selected' : 'No laser spindle'}`
       : lm === false ? '<span class="ncl-dot bad"></span>Laser mode off ($32=0)'
       : `<span class="ncl-dot ok"></span>${esc(who)} · S${r.sMin}–${r.sMax}`;
     root.innerHTML = `
@@ -1059,7 +1065,7 @@ export function mountApp(root, host) {
     return `${round}${g.powers.length} powers × ${g.speeds.length} speeds · ${n(b.w)} × ${n(b.h)} ${U()} · about ${clock(j.stats.seconds)}`;
   };
   function testChecks() {
-    const j = S.tjob, block = laserBlock();
+    const j = S.tjob, block = fireBlock();
     const parts = [];
     if (block) parts.push(`${hint('bad', ICONS.warn, esc(block))}<button class="ncl-btn muted" type="button" data-act="recheck">Check again</button>`);
     else if (laserUnknown()) parts.push(hint('bad', ICONS.warn, `Make sure the laser${spindle()?.num ? ` (spindle ${spindle().num})` : ''} is selected before you run this: with the spindle selected, M4 would start it.`));
@@ -1262,7 +1268,7 @@ export function mountApp(root, host) {
     const ms = S.m.raw || {}, out = { mark: '', measure: '' };
     if (S.machine?.reportInches) out.measure = out.mark = 'grblHAL reports positions in inches ($13=1): set $13=0 to measure offsets.';
     else if (ms.homed === false) out.measure = out.mark = 'Home the machine first: the offset is measured in machine positions.';
-    if (!out.mark) out.mark = laserBlock() || (selectedNow() === null && (S.machine?.spindles.length || 0) > 1 ? 'Can’t tell whether the laser is selected: turn on Laser Mode in ncSender.' : '');
+    if (!out.mark) out.mark = fireBlock() || (selectedNow() === null && (S.machine?.spindles.length || 0) > 1 ? 'Can’t tell whether the laser is selected: turn on Laser Mode in ncSender.' : '');
     return out;
   }
   const stepState = (ok, text) => `<div class="ncl-step-state ${ok === true ? 'ok' : ok === false ? 'bad' : ''}">${ok === true ? '✓ ' : ''}${text}</div>`;
@@ -1619,7 +1625,7 @@ export function mountApp(root, host) {
     const st = S.job.stats;
     const lm = S.m.laserMode === false ? hint('bad', ICONS.warn, 'Laser mode is off ($32=0). Turn it on in the firmware settings before running: without it the machine stops at every corner and the beam can scorch.') : '';
     const off = offBed(S.job.bounds), runOff = !off && offBed(S.job.reach);
-    const block = laserBlock(), p = profile(), fz = focusZ();
+    const block = fireBlock(), p = profile(), fz = focusZ();
     return `
       <div class="ncl-col ncl-grow">
         <div class="ncl-card ncl-viewcard">
@@ -1693,9 +1699,9 @@ export function mountApp(root, host) {
     if (k === 4) recheck();
   }
   async function recheck() {
-    const before = JSON.stringify([laserBlock(), range(), S.m.laserMode, laserUnknown()]);
+    const before = JSON.stringify([fireBlock(), range(), S.m.laserMode, laserUnknown()]);
     await readLaser(); await readMachine();
-    const after = JSON.stringify([laserBlock(), range(), S.m.laserMode, laserUnknown()]);
+    const after = JSON.stringify([fireBlock(), range(), S.m.laserMode, laserUnknown()]);
     if (S.view === 'test' && after !== before) { buildTest(); render(); }
     else if (S.step === 4 && after !== before) { refreshJob(); render(); }
   }
@@ -1827,7 +1833,7 @@ export function mountApp(root, host) {
         if (Date.now() - hold.done < 1500) return;
         if (frameFires()) return flash(`Hold Frame for a second: it fires the laser at ${framePct()}%.`);
         return frame();
-      case 'recheck': return recheck().then(() => { render(); flash(laserBlock() ? 'Still the spindle: turn on Laser Mode in ncSender.' : 'The laser is selected.'); });
+      case 'recheck': return recheck().then(() => { render(); flash(laserBlock() || (spindleNow() ? 'Still the spindle: turn on Laser Mode in ncSender.' : 'The laser is selected.')); });
       case 'play': sim.toggle(); return;
       case 'load': return loadProgram(t);
       case 'filefeeds': return writeOwn((fresh) => ({ ...fresh, fileFeeds: !fileFeedsOn() })).then(() => { applyMat(S.layers.filter((L) => !L.matId)); changed(); }, (e2) => flash(`Couldn’t save it: ${e2.message}`));
@@ -2078,7 +2084,7 @@ export function mountApp(root, host) {
     const f3 = (v) => (Math.round(v * 1000) / 1000).toString();
     const corners = [[b.x0, b.y0], [b.x1, b.y0], [b.x1, b.y1], [b.x0, b.y1], [b.x0, b.y0]];
     await readLaser();
-    const block = laserBlock();
+    const block = fireBlock();
     if (block) { render(); return flash(block); }
     const sure = S.machine && (S.machine.spindles.length < 2 || N.laser.laserSelected(S.machine, S.ncs, S.m.raw) === true);
     const beam = S.m.laserMode && sure && framePct() > 0 ? sAt(framePct()) : 0;
